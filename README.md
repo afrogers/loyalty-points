@@ -72,6 +72,16 @@ behaviour like expiry.
 Bodies and query strings are validated with Pydantic; errors return JSON with
 an `error` field and a 4xx status.
 
+Every endpoint that involves time accepts an optional `timestamp` (in the
+body for writes, query string for reads). It defaults to "now" and is
+primarily an affordance for tests and demos — back-dating earns/redeems and
+querying historical balances would otherwise require waiting actual
+calendar time to exercise expiry and tier rollover.
+
+The full schema lives in [openapi.yaml](openapi.yaml) — paste it into
+[editor.swagger.io](https://editor.swagger.io) for an interactive view, or
+serve it locally with e.g. `npx @redocly/cli preview-docs openapi.yaml`.
+
 ## Layout
 
 ```

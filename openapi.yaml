@@ -1,0 +1,313 @@
+openapi: 3.0.3
+info:
+  title: Loyalty Points API
+  version: "1.0.0"
+  description: |
+    REST API for the loyalty-points service.
+
+    - Money and points are exchanged as JSON numbers but stored as `NUMERIC`
+      (Python `Decimal`) — no floating-point drift.
+    - Timestamps are ISO-8601 with timezone (UTC recommended).
+    - `customer_id` is an opaque string supplied by the caller; there is no
+      separate customer registration endpoint.
+
+servers:
+  - url: http://127.0.0.1:8080
+    description: Local development server
+
+tags:
+  - name: rewards
+    description: Reward catalog
+  - name: customers
+    description: Per-customer earn / redeem / refund / balance
+
+paths:
+  /rewards:
+    post:
+      tags: [rewards]
+      summary: Add (or upsert) a reward
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Reward"
+      responses:
+        "200":
+          description: Reward stored
+          content:
+            application/json:
+              schema:
+                type: "null"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+    get:
+      tags: [rewards]
+      summary: List the reward catalog
+      responses:
+        "200":
+          description: Reward catalog
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [rewards]
+                properties:
+                  rewards:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Reward"
+
+  /customers/{customer_id}/earn:
+    post:
+      tags: [customers]
+      summary: Record a purchase and earn points
+      description: |
+        Records a purchase for the customer. Points earned equal `price`
+        (1 pt per $1). The `transaction_id` acts as the idempotency key for
+        both earning and refunds.
+      parameters:
+        - $ref: "#/components/parameters/CustomerId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Purchase"
+      responses:
+        "200":
+          description: Purchase recorded
+          content:
+            application/json:
+              schema:
+                type: "null"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /customers/{customer_id}/redeem/{reward_id}:
+    post:
+      tags: [customers]
+      summary: Redeem a reward
+      description: |
+        Spends points equal to the reward's `points` value. Points are
+        consumed from the customer's purchases oldest-first (FIFO), which
+        also drains points closest to expiry first.
+      parameters:
+        - $ref: "#/components/parameters/CustomerId"
+        - $ref: "#/components/parameters/RewardId"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OptionalTimestamp"
+      responses:
+        "200":
+          description: Reward redeemed
+          content:
+            application/json:
+              schema:
+                type: "null"
+        "400":
+          description: Insufficient points or invalid request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /customers/{customer_id}/points:
+    get:
+      tags: [customers]
+      summary: Get balance, tier, and tier expiration
+      parameters:
+        - $ref: "#/components/parameters/CustomerId"
+        - in: query
+          name: timestamp
+          required: false
+          schema:
+            type: string
+            format: date-time
+          description: |
+            Point-in-time at which to evaluate the balance. Defaults to "now".
+            Useful for back-dating queries (e.g. "what was the balance a month
+            ago?").
+      responses:
+        "200":
+          description: Current balance
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BalanceInfo"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+
+  /customers/{customer_id}/refund/{transaction_id}:
+    post:
+      tags: [customers]
+      summary: Refund (fully or partially) a purchase
+      description: |
+        Refunds `amount` against the named purchase. Reduces both `price`
+        (which drives tier) and `available` (which drives points balance) on
+        the underlying purchase row. Refunds are clamped to the available
+        points on that purchase — they will never push a customer's balance
+        negative.
+      parameters:
+        - $ref: "#/components/parameters/CustomerId"
+        - $ref: "#/components/parameters/TransactionId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RefundRequestBody"
+      responses:
+        "200":
+          description: Refund applied
+          content:
+            application/json:
+              schema:
+                type: "null"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+components:
+  parameters:
+    CustomerId:
+      in: path
+      name: customer_id
+      required: true
+      schema:
+        type: string
+      description: Opaque customer identifier
+    RewardId:
+      in: path
+      name: reward_id
+      required: true
+      schema:
+        type: string
+    TransactionId:
+      in: path
+      name: transaction_id
+      required: true
+      schema:
+        type: string
+
+  responses:
+    BadRequest:
+      description: Validation or business-rule error
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    NotFound:
+      description: Referenced resource does not exist
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Conflict:
+      description: Concurrent update lost the optimistic-concurrency race
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+
+  schemas:
+    Reward:
+      type: object
+      required: [reward_id, display_name, points]
+      properties:
+        reward_id:
+          type: string
+          example: coffee
+        display_name:
+          type: string
+          example: Free Coffee
+        points:
+          type: number
+          minimum: 0
+          example: 50
+
+    Purchase:
+      type: object
+      required: [transaction_id, price]
+      properties:
+        transaction_id:
+          type: string
+          description: Idempotency key — also the handle used by refunds.
+          example: order-123
+        price:
+          type: number
+          minimum: 0
+          example: 80
+        timestamp:
+          type: string
+          format: date-time
+          description: Defaults to "now" if omitted.
+
+    OptionalTimestamp:
+      type: object
+      properties:
+        timestamp:
+          type: string
+          format: date-time
+          description: Defaults to "now" if omitted.
+
+    RefundRequestBody:
+      allOf:
+        - $ref: "#/components/schemas/OptionalTimestamp"
+        - type: object
+          required: [amount]
+          properties:
+            amount:
+              type: number
+              minimum: 0
+              description: Dollar amount to refund against the purchase.
+              example: 10
+
+    LoyaltyTier:
+      type: string
+      enum: [silver, gold, platinum]
+      description: |
+        Tier earned from the rolling 12-month sum of `price`:
+        - silver: ≥ $100
+        - gold: ≥ $500
+        - platinum: ≥ $1000
+
+    BalanceInfo:
+      type: object
+      required: [points]
+      properties:
+        points:
+          type: number
+          description: Total available (unredeemed, unexpired) points.
+          example: 180
+        loyalty_tier:
+          oneOf:
+            - $ref: "#/components/schemas/LoyaltyTier"
+            - type: "null"
+        loyalty_tier_expiration:
+          type: string
+          format: date-time
+          nullable: true
+          description: |
+            When the customer is projected to drop below their current tier,
+            assuming no further activity. `null` if the customer has no tier.
+
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+          description: Human-readable error message.
